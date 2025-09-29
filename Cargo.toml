@@ -4,3 +4,21 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+libc = "0.2"
+crossbeam-channel = "0.5"
+crossbeam-queue = "0.3"
+zerocopy = "0.8"
+zerocopy-derive = "0.8"
+thiserror = "2.0"
+hashbrown = { version = "0.16", features = ["serde"] }
+anyhow = "1.0"
+memchr = "2.7"
+crossbeam-utils = "0.8"
+core_affinity = "0.8"
+
+spdlog-rs = { version = "0.4", features = ["multi-thread"] }
+memmap2 = "0.9.8"
+
+[dev-dependencies]
+event-listener = "5.4"
+iceoryx2 = "0.7"
