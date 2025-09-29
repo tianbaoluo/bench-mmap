@@ -1,10 +1,9 @@
-use std::env;
-use std::sync::Arc;
+use std::ptr;
+use std::sync::{atomic, Arc};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use core_affinity::CoreId;
 use event_listener::{Event, Listener};
-use iceoryx2::prelude::{ipc, NodeBuilder, ZeroCopySend};
 use spdlog::{info, Level, LevelFilter, Logger};
 use spdlog::sink::{StdStreamSink, AsyncPoolSink};
 use zerocopy_derive::{FromBytes, Immutable, IntoBytes, KnownLayout};
@@ -30,12 +29,7 @@ struct Sample {
 }
 
 const SAMPLE_LEN: usize = size_of::<Sample>();
-
-unsafe impl ZeroCopySend for Test {
-  unsafe fn type_name() -> &'static str {
-   "test"
-  }
-}
+const SAMPLE_LEN_U32: u32 = SAMPLE_LEN as u32;
 
 const ROUND: usize = 100_000;
 
@@ -86,23 +80,30 @@ fn main() -> anyhow::Result<()> {
         let curr_ns = now_ns();
         unsafe {
           let curr_us = (curr_ns / 1000) as i64;
-          let sample = ping_wmem.repr_off_as::<Sample>(ping_pos);
-          let data = &mut sample.frame;
-          data.t = curr_ns;
-          data.a[0] = 0.1;
-          data.b[0] = 1.1;
+          {
+            let sample = ping_wmem.repr_off_as::<Sample>(ping_pos);
+            let data = &mut sample.frame;
+            data.t = curr_ns;
+            data.a[0] = 0.1;
+            data.b[0] = 1.1;
 
-          let header = &mut sample.header;
-          header.gen_time = curr_us;
-          header.trigger_time = curr_us;
-          header.length.store(SAMPLE_LEN as u32, Ordering::Relaxed);
-          header.msg_type.store(1, Ordering::Release);
+            let header = &mut sample.header;
+            header.trigger_time = curr_us;
+            header.send(1, SAMPLE_LEN_U32);
+            // header.length = SAMPLE_LEN as u32;
+            // header.msg_type = 1;
+          }
+          // atomic::fence(Ordering::Release);
+          atomic::compiler_fence(Ordering::Release);
+
           ping_pos += SAMPLE_LEN;
         }
 
         let pong_frame = pong_rmem.repr_off_as::<Sample>(pong_pos);
         loop {
-          if pong_frame.header.msg_type.load(Ordering::Acquire) == 1 {
+          // atomic::fence(Ordering::Acquire);
+          atomic::compiler_fence(Ordering::Acquire);
+          if pong_frame.header.has_data() {
             if num >= 100 {
               let curr_ns = now_ns();
               let latency_us = curr_ns - pong_frame.frame.t;
@@ -142,23 +143,29 @@ fn main() -> anyhow::Result<()> {
       while num < ROUND {
         let ping_frame = ping_rmem.repr_off_as::<Sample>(ping_pos);
         loop {
-          if ping_frame.header.msg_type.load(Ordering::Acquire) == 1 {
+          // atomic::fence(Ordering::Acquire);
+          atomic::compiler_fence(Ordering::Acquire);
+          if ping_frame.header.has_data() {
             let ping_data = &ping_frame.frame;
             let curr_us = now_us();
-            // write pong
-            let sample = pong_wmem.repr_off_as::<Sample>(pong_pos);
-            let data = &mut sample.frame;
-            data.t = ping_data.t;
-            data.a[0] = 0.1;
-            data.b[0] = 1.1;
 
-            let header = &mut sample.header;
-            header.gen_time = curr_us;
-            header.trigger_time = curr_us;
-            header.length.store(SAMPLE_LEN as u32, Ordering::Relaxed);
-            header.msg_type.store(1, Ordering::Release);
+            {
+              // write pong
+              let sample = pong_wmem.repr_off_as::<Sample>(pong_pos);
+              let data = &mut sample.frame;
+              data.t = ping_data.t;
+              data.a[0] = 0.1;
+              data.b[0] = 1.1;
+
+              let header = &mut sample.header;
+              header.trigger_time = curr_us;
+              header.send(1, SAMPLE_LEN_U32);
+              // header.length = SAMPLE_LEN as u32;
+              // header.msg_type = 1;
+            }
+            // atomic::fence(Ordering::Release);
+            atomic::compiler_fence(Ordering::Release);
             pong_pos += SAMPLE_LEN;
-
 
             num += 1;
             ping_pos += SAMPLE_LEN;

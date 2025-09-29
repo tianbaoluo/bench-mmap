@@ -12,26 +12,47 @@ pub(crate) const FRAME_HEADER_SIZE: u32 = size_of::<FrameHeader>() as _;
 #[repr(C)]
 pub struct FrameHeader {
   // total frame length (including header and data body)
-  pub length: AtomicU32,
+  pub length: u32,
   // msg type of the data in frame
-  pub msg_type: AtomicU32,
-  // generate time of the frame data
-  pub gen_time: i64,
+  pub msg_type: u32,
   // trigger time for this frame, use for latency stats
   pub trigger_time: i64,
 }
 
 impl FrameHeader {
   #[inline(always)]
-  pub(crate) fn length(&self) -> u32 {
-    self.length.load(Ordering::Relaxed)
+  pub fn has_data(&self) -> bool {
+    unsafe {
+      // (ptr::read_volatile(&self.msg_type) > 0) & (ptr::read_volatile(&self.length) > 0)
+      // ptr::read_volatile(&self.length) > 0
+      ptr::read_volatile(&self.msg_type) > 0
+    }
+    // (self.msg_type > 0) & (self.length > 0)
+    // self.length > 0
   }
 
   #[inline(always)]
-  pub(crate) fn msg_type(&self) -> u32 {
-    self.msg_type.load(Ordering::Acquire)
+  pub fn send(&mut self, msg_type: u32, len: u32) {
+    self.length = len;
+    // self.msg_type = msg_type;
+    unsafe {
+      ptr::write_volatile(&mut self.msg_type, msg_type);
+      // ptr::write_volatile(&mut self.length, len);
+    }
   }
 }
+
+// impl FrameHeader {
+//   #[inline(always)]
+//   pub(crate) fn length(&self) -> u32 {
+//     self.length.load(Ordering::Relaxed)
+//   }
+//
+//   #[inline(always)]
+//   pub(crate) fn msg_type(&self) -> u32 {
+//     self.msg_type.load(Ordering::Acquire)
+//   }
+// }
 
 #[repr(transparent)]
 pub struct Frame {
@@ -58,7 +79,7 @@ impl Frame {
   #[inline(always)]
   pub fn has_data(&self) -> bool {
     let header = self.header();
-    header.length() > 0 && header.msg_type() > 0
+    header.length > 0 && header.msg_type > 0
   }
 
   #[inline(always)]
@@ -68,7 +89,7 @@ impl Frame {
 
   #[inline(always)]
   pub fn read_raw(&self) -> &[u8] {
-    let length = self.header().length.load(Ordering::Acquire) - FRAME_HEADER_SIZE;
+    let length = self.header().length - FRAME_HEADER_SIZE;
     unsafe {
       let data_address = (self.header as *const u8).add(FRAME_HEADER_SIZE as _);
       &(*slice_from_raw_parts(data_address, length as _))
@@ -125,7 +146,7 @@ impl Frame {
 
   #[inline(always)]
   pub(crate) fn move_to_next(&mut self) {
-    let frame_length = ref_im(self.header).length.load(Ordering::Relaxed);
+    let frame_length = ref_im(self.header).length;
     // println!("move_to_next: frame-length: {}", frame_length);
     unsafe {
       self.header = (self.header as *mut u8).add(frame_length as _) as _;
