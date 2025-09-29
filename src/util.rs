@@ -1,5 +1,21 @@
 use std::fmt;
 
+pub const MB: usize = 1024 * 1024;
+
+#[inline(always)]
+pub fn ref_mut<'a, T>(ptr: *mut T) -> &'a mut T {
+  unsafe {
+    &mut *ptr
+  }
+}
+
+#[inline(always)]
+pub fn ref_im<'a, T>(ptr: *mut T) -> &'a T {
+  unsafe {
+    & *ptr
+  }
+}
+
 #[inline(always)]
 pub(crate) fn p<T>(ptr: *mut T) -> PtrInfo {
   PtrInfo(ptr as _)

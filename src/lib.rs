@@ -2,8 +2,9 @@ use std::arch::asm;
 
 pub mod latency_stat;
 pub mod mmap;
-mod util;
+pub mod util;
 mod error;
+pub mod frame;
 
 #[inline(always)]
 #[cold]

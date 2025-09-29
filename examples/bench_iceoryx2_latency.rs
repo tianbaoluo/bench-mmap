@@ -38,6 +38,7 @@ fn main() -> anyhow::Result<()> {
       .flush_level_filter(LevelFilter::MoreSevereEqual(Level::Info))
       .build()?,
   );
+  spdlog::set_default_logger(async_logger);
 
   let start_signal = Arc::new(Event::new());
 

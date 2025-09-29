@@ -1,5 +1,6 @@
 use std::env;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use core_affinity::CoreId;
 use event_listener::{Event, Listener};
@@ -8,7 +9,10 @@ use spdlog::{info, Level, LevelFilter, Logger};
 use spdlog::sink::{StdStreamSink, AsyncPoolSink};
 use zerocopy_derive::{FromBytes, Immutable, IntoBytes, KnownLayout};
 use bench_mmap::latency_stat::{LatencyData, LatencyStat};
-use bench_mmap::{now_ns, pause};
+use bench_mmap::{now_ns, now_us, pause};
+use bench_mmap::frame::FrameHeader;
+use bench_mmap::mmap::{RMMap, WMMap};
+use bench_mmap::util::MB;
 
 #[derive(Debug, KnownLayout, Immutable, FromBytes, IntoBytes)]
 #[repr(C, packed)]
@@ -18,6 +22,15 @@ struct Test {
   b: [f64; 3],
 }
 
+#[derive(KnownLayout, FromBytes, IntoBytes)]
+#[repr(C)]
+struct Sample {
+  header: FrameHeader,
+  frame: Test,
+}
+
+const SAMPLE_LEN: usize = size_of::<Sample>();
+
 unsafe impl ZeroCopySend for Test {
   unsafe fn type_name() -> &'static str {
    "test"
@@ -25,6 +38,10 @@ unsafe impl ZeroCopySend for Test {
 }
 
 const ROUND: usize = 100_000;
+
+const PING_PATH: &'static str = ".data/ping";
+const PONG_PATH: &'static str = ".data/pong";
+const PAGE_SIZE: usize = 128 * MB;
 
 fn main() -> anyhow::Result<()> {
   let console_sink = Arc::new(StdStreamSink::builder().stdout().build()?);
@@ -38,10 +55,15 @@ fn main() -> anyhow::Result<()> {
       .flush_level_filter(LevelFilter::MoreSevereEqual(Level::Info))
       .build()?,
   );
+  spdlog::set_default_logger(async_logger);
+
+  let ping_wmem = WMMap::load_mmap_buffer(PING_PATH, PAGE_SIZE)?;
+  let pong_wmem = WMMap::load_mmap_buffer(PONG_PATH, PAGE_SIZE)?;
 
   let start_signal = Arc::new(Event::new());
 
   let ping_task = {
+    let flight_ping_wmem = ping_wmem.to_flight();
     let start_signal = start_signal.listen();
     std::thread::spawn(move || {
       let res = core_affinity::set_for_current( CoreId { id: 6 });
@@ -49,18 +71,10 @@ fn main() -> anyhow::Result<()> {
       let mut latency_stat = LatencyStat::with_max(1000_000);
       let mut latency_data = LatencyData::new();
 
-      let ping_node = NodeBuilder::new().create::<ipc::Service>().unwrap();
-      let ping_ps = ping_node.service_builder(&"ping".try_into().unwrap())
-        .publish_subscribe::<Test>()
-        .open_or_create().unwrap();
-      let ping_pub = ping_ps.publisher_builder().create().unwrap();
-
-      let pong_node = NodeBuilder::new().create::<ipc::Service>().unwrap();
-      let pong_ps = pong_node.service_builder(&"pong".try_into().unwrap())
-        .publish_subscribe::<Test>()
-        .open_or_create().unwrap();
-
-      let pong_sub = pong_ps.subscriber_builder().create().unwrap();
+      let ping_wmem = WMMap::from_flight(flight_ping_wmem);
+      let pong_rmem = RMMap::load_mmap_buffer(PONG_PATH, PAGE_SIZE).unwrap();
+      let mut ping_pos = 0;
+      let  mut pong_pos = 0;
 
       // wait writer
       info!("[ping] wait start");
@@ -72,21 +86,31 @@ fn main() -> anyhow::Result<()> {
         let curr_ns = now_ns();
         unsafe {
           let curr_us = (curr_ns / 1000) as i64;
-          let mut sample = ping_pub.loan_uninit().unwrap().assume_init();
-          sample.t = curr_ns;
-          sample.a[0] = 0.1;
-          sample.b[0] = 1.1;
-          sample.send().unwrap();
+          let sample = ping_wmem.repr_off_as::<Sample>(ping_pos);
+          let data = &mut sample.frame;
+          data.t = curr_ns;
+          data.a[0] = 0.1;
+          data.b[0] = 1.1;
+
+          let header = &mut sample.header;
+          header.gen_time = curr_us;
+          header.trigger_time = curr_us;
+          header.length.store(SAMPLE_LEN as u32, Ordering::Relaxed);
+          header.msg_type.store(1, Ordering::Release);
+          ping_pos += SAMPLE_LEN;
         }
+
+        let pong_frame = pong_rmem.repr_off_as::<Sample>(pong_pos);
         loop {
-          if let Some(sample) = pong_sub.receive().unwrap() {
+          if pong_frame.header.msg_type.load(Ordering::Acquire) == 1 {
             if num >= 100 {
               let curr_ns = now_ns();
-              let latency_us = curr_ns - sample.t;
+              let latency_us = curr_ns - pong_frame.frame.t;
               latency_stat.record_latency(latency_us as _);
             }
 
             num += 1;
+            pong_pos += SAMPLE_LEN;
             break;
           }
         }
@@ -100,22 +124,15 @@ fn main() -> anyhow::Result<()> {
   };
 
   let pong_task = {
+    let flight_pong_wmem = pong_wmem.to_flight();
     let start_signal = start_signal.listen();
     std::thread::spawn(move || {
       let res = core_affinity::set_for_current( CoreId { id: 7 });
 
-      let ping_node = NodeBuilder::new().create::<ipc::Service>().unwrap();
-      let ping_ps = ping_node.service_builder(&"ping".try_into().unwrap())
-        .publish_subscribe::<Test>()
-        .open_or_create().unwrap();
-      let ping_sub = ping_ps.subscriber_builder().create().unwrap();
-
-      let pong_node = NodeBuilder::new().create::<ipc::Service>().unwrap();
-      let pong_ps = pong_node.service_builder(&"pong".try_into().unwrap())
-        .publish_subscribe::<Test>()
-        .open_or_create().unwrap();
-
-      let pong_pub = pong_ps.publisher_builder().create().unwrap();
+      let pong_wmem = WMMap::from_flight(flight_pong_wmem);
+      let ping_rmem = RMMap::load_mmap_buffer(PING_PATH, PAGE_SIZE).unwrap();
+      let mut ping_pos = 0;
+      let  mut pong_pos = 0;
 
       // wait writer
       info!("[pong] wait start");
@@ -123,15 +140,30 @@ fn main() -> anyhow::Result<()> {
 
       let mut num = 0;
       while num < ROUND {
-        if let Some(frame) = ping_sub.receive().unwrap() {
-          unsafe {
-            let mut sample = pong_pub.loan_uninit().unwrap().assume_init();
-            sample.t = frame.t;
-            sample.a[0] = 0.1;
-            sample.b[0] = 1.1;
-            sample.send().unwrap();
+        let ping_frame = ping_rmem.repr_off_as::<Sample>(ping_pos);
+        loop {
+          if ping_frame.header.msg_type.load(Ordering::Acquire) == 1 {
+            let ping_data = &ping_frame.frame;
+            let curr_us = now_us();
+            // write pong
+            let sample = pong_wmem.repr_off_as::<Sample>(pong_pos);
+            let data = &mut sample.frame;
+            data.t = ping_data.t;
+            data.a[0] = 0.1;
+            data.b[0] = 1.1;
+
+            let header = &mut sample.header;
+            header.gen_time = curr_us;
+            header.trigger_time = curr_us;
+            header.length.store(SAMPLE_LEN as u32, Ordering::Relaxed);
+            header.msg_type.store(1, Ordering::Release);
+            pong_pos += SAMPLE_LEN;
+
+
+            num += 1;
+            ping_pos += SAMPLE_LEN;
+            break;
           }
-          num += 1;
         }
       }
     })
