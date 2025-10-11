@@ -1,10 +1,9 @@
-use std::arch::asm;
-
 pub mod latency_stat;
 pub mod mmap;
 pub mod util;
 mod error;
 pub mod frame;
+pub mod mmap2;
 
 #[inline(always)]
 #[cold]

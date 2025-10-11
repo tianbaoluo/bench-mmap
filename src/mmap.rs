@@ -151,6 +151,7 @@ fn load_mmap_buffer_w(path: &str, size: usize, lazy: bool) -> Result<*mut u8> {
 
     close(fd);
     info!("alloc mmap write {:?}", p(buffer));
+    let _ = ptr::write(buffer as *mut u8, 0);
 
     Ok(buffer as _)
   }
@@ -202,6 +203,7 @@ fn load_mmap_buffer_r(path: &str, size: usize, lazy: bool) -> Result<*mut u8> {
       return Err(io_error(path, "failed to lock memory for page"));
     }
 
+    let _ = ptr::read(buffer as *const u8);
     close(fd);
     info!("alloc mmap read {:?}", p(buffer));
 
