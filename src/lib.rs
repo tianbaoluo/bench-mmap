@@ -32,6 +32,7 @@ pub fn unlikely(b: bool) -> bool {
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 #[inline(always)]
 pub fn pause() {
+    use std::arch::asm;
     unsafe {
         asm!("PAUSE");
     }

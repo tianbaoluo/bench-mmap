@@ -34,6 +34,13 @@ impl WMMap {
     }
   }
 
+  #[inline(always)]
+  pub fn repr_as<T>(&self) -> &mut T {
+    unsafe {
+      &mut *(self.ptr as *mut T)
+    }
+  }
+
   pub fn to_flight(mut self) -> FlightMMap {
     let ptr = self.ptr as usize;
     self.ptr = null_mut();
@@ -73,6 +80,13 @@ impl RMMap {
       ptr,
       size,
     })
+  }
+
+  #[inline(always)]
+  pub fn repr_as<T>(&self) -> &T {
+    unsafe {
+      &*(self.ptr as *const T)
+    }
   }
 
   #[inline(always)]
