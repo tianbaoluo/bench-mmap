@@ -16,9 +16,18 @@ memchr = "2.7"
 crossbeam-utils = "0.8"
 core_affinity = "0.8"
 
-spdlog-rs = { version = "0.4", features = ["multi-thread"] }
-memmap2 = "0.9.8"
+spdlog-rs = { version = "0.5", features = ["multi-thread"] }
+memmap2 = "0.9"
+
+[profile.profiling]
+inherits = "release"
+debug = true
+debug-assertions = false
+opt-level = 1
+codegen-units = 256
 
 [dev-dependencies]
 event-listener = "5.4"
-iceoryx2 = "0.7"
+iceoryx2 = "0.8"
+#iceoryx2-bb-memory = "0.8"
+#iceoryx2-bb-lock-free = "0.8"
